@@ -9,12 +9,8 @@ on:
         type: string
 
 env:
-  # 安装目录，编译结果将放在这里
-  # INSTALL_DIR: ${{ github.workspace }}/openssl_install
   INSTALL_DIR: C:/ServBay/packages/openssl
-  # OpenSSL 源码目录
   SOURCE_DIR: ${{ github.workspace }}/openssl_src
-  # 自定义 CA 证书内容
   CUSTOM_CA_CERTS: |
     ServBay Public CA - ECC Root
     ============================
@@ -74,94 +70,86 @@ env:
 
 jobs:
   build:
-    runs-on: windows-latest # 使用最新的 Windows Runner
+    runs-on: windows-latest
 
     steps:
-    - name: Checkout workflow repository # 签出当前工作流仓库代码 (可选，但通常需要)
+    - name: Checkout workflow repository
       uses: actions/checkout@v4
 
-    - name: Install dependencies (Strawberry Perl, NASM) # 安装编译依赖
+    - name: Install dependencies (Strawberry Perl, NASM)
       run: |
         choco install strawberryperl nasm --yes --no-progress --limit-output
-        choco feature enable -n=allowGlobalConfirmation # 避免 choco 弹出确认提示
+        choco feature enable -n=allowGlobalConfirmation
         echo "C:\Strawberry\c\bin;C:\Strawberry\perl\site\bin;C:\Strawberry\perl\bin;C:\Program Files\NASM" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
       shell: pwsh
 
-    - name: Checkout OpenSSL source code # 签出指定版本的 OpenSSL 源码
+    - name: Checkout OpenSSL source code
       uses: actions/checkout@v4
       with:
         repository: openssl/openssl
-        # OpenSSL 的 tag 通常是 openssl-x.y.z 格式
         ref: openssl-${{ github.event.inputs.openssl_version }}
-        path: ${{ env.SOURCE_DIR }} # 指定签出路径
-        submodules: 'recursive' # 如果有子模块，也一并签出
+        path: ${{ env.SOURCE_DIR }}
+        submodules: 'recursive'
 
-    - name: Configure OpenSSL build # 配置 OpenSSL 编译选项
-      shell: cmd # 使用 cmd 来方便地调用 vcvars64.bat
-      working-directory: ${{ env.SOURCE_DIR }} # 进入源码目录
+    - name: Configure OpenSSL build
+      shell: cmd
+      working-directory: ${{ env.SOURCE_DIR }}
       run: |
         call "C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvars64.bat"
         perl Configure VC-WIN64A no-shared no-tests --prefix="%INSTALL_DIR%" --openssldir="C:/ServBay/ssl"
 
-    - name: Compile OpenSSL # 编译 OpenSSL
+    - name: Compile OpenSSL
       shell: cmd
       working-directory: ${{ env.SOURCE_DIR }}
       run: |
         call "C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvars64.bat"
         nmake
 
-    - name: Install OpenSSL # 安装 OpenSSL 到指定目录
+    - name: Install OpenSSL
       shell: cmd
       working-directory: ${{ env.SOURCE_DIR }}
       run: |
         call "C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvars64.bat"
         nmake install_sw
 
-    - name: Update CA certificates # 更新 CA 证书并追加自定义 CA
+    - name: Update CA certificates
       shell: pwsh
       run: |
-        # 下载最新的 cacert.pem (来自 curl 官方)
         $cacertUrl = "https://curl.se/ca/cacert.pem"
         $downloadPath = "${{ env.GITHUB_WORKSPACE }}/cacert.pem.latest"
         Invoke-WebRequest -Uri $cacertUrl -OutFile $downloadPath
         Write-Host "Downloaded latest CA bundle to $downloadPath"
 
-        # 检查下载是否成功
         if (-not (Test-Path $downloadPath) -or (Get-Item $downloadPath).Length -eq 0) {
           Write-Error "Failed to download cacert.pem from $cacertUrl"
           exit 1
         }
 
-        # 将下载的 CA 证书内容和自定义 CA 证书内容写入最终文件
-        $targetCertFile = "${{ env.INSTALL_DIR }}/ssl/cert.pem" # OpenSSL 默认查找的证书文件路径
+        $targetCertFile = "${{ env.INSTALL_DIR }}/ssl/cert.pem"
         $customCaContent = $env:CUSTOM_CA_CERTS
 
-        # 确保证书目录存在
         $sslDir = "${{ env.INSTALL_DIR }}/ssl"
         if (-not (Test-Path $sslDir)) {
             New-Item -ItemType Directory -Path $sslDir -Force
             Write-Host "Created directory $sslDir"
         }
 
-        # 写入最新的 CA 证书
         Get-Content $downloadPath | Out-File -FilePath $targetCertFile -Encoding utf8
         Write-Host "Wrote latest CA bundle to $targetCertFile"
 
-        # 追加自定义 CA 证书 (确保在文件末尾有换行符)
         Add-Content -Path $targetCertFile -Value "`n$customCaContent" -Encoding utf8
         Write-Host "Appended custom CA certificates to $targetCertFile"
 
-        # 删除下载的临时文件
         Remove-Item $downloadPath
 
-    - name: Remove PDB files # Remove debugging symbol files
+    - name: Remove PDB files
       shell: pwsh
       run: |
         Write-Host "Searching for and removing .pdb files in ${{ env.INSTALL_DIR }}"
         Get-ChildItem -Path ${{ env.INSTALL_DIR }} -Recurse -Filter *.pdb | Remove-Item -Force -Verbose
         Write-Host "Finished removing .pdb files."
 
-    - name: Create ZIP package # 打包编译结果
+    - name: Create ZIP package
       shell: pwsh
       run: |
         $zipFileName = "openssl-${{ github.event.inputs.openssl_version }}-win-x64.zip"
@@ -169,16 +157,16 @@ jobs:
         echo "ZIP_FILE_NAME=$zipFileName" >> $env:GITHUB_ENV
         echo "ZIP_FILE_PATH=${{ env.GITHUB_WORKSPACE }}/$zipFileName" >> $env:GITHUB_ENV
 
-    - name: Create GitHub Release # 创建 GitHub Release 并上传 ZIP 文件
-      uses: softprops/action-gh-release@v2 # 使用社区流行的 Release Action
+    - name: Create GitHub Release
+      uses: softprops/action-gh-release@v2
       with:
-        tag_name: openssl-${{ github.event.inputs.openssl_version }}-win-x64 # Release 的 tag 名称
-        name: OpenSSL ${{ github.event.inputs.openssl_version }} for Windows x64 # Release 的标题
-        body: | # Release 的描述
+        tag_name: openssl-${{ github.event.inputs.openssl_version }}-win-x64
+        name: OpenSSL ${{ github.event.inputs.openssl_version }} for Windows x64
+        body: |
           Compiled OpenSSL ${{ github.event.inputs.openssl_version }} for Windows x64 (VC-WIN64A).
           Includes updated CA certificates with custom ServBay CAs appended.
           Build configuration: no-shared, no-tests
-        files: ${{ env.ZIP_FILE_PATH }} # 需要上传的文件路径
-        fail_on_unmatched_files: true # 如果找不到文件则失败
+        files: ${{ env.ZIP_FILE_PATH }}
+        fail_on_unmatched_files: true
       env:
-        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }} # 使用 GitHub 自动提供的 Token
+        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
