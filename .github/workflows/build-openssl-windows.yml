@@ -126,18 +126,45 @@ jobs:
         path: ${{ env.SOURCE_DIR }}
         submodules: 'recursive'
 
+    - name: Locate Visual Studio vcvarsall.bat
+      shell: pwsh
+      run: |
+        $ErrorActionPreference = 'Stop'
+        $vcComponent = if ("${{ matrix.arch }}" -eq "arm64") {
+          "Microsoft.VisualStudio.Component.VC.Tools.ARM64"
+        } else {
+          "Microsoft.VisualStudio.Component.VC.Tools.x86.x64"
+        }
+        $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+        $vsInstall = ""
+        if (Test-Path $vswhere) {
+          $vsInstall = (& $vswhere -latest -products * -requires $vcComponent -property installationPath | Select-Object -First 1)
+          if (-not $vsInstall) {
+            $vsInstall = (& $vswhere -latest -products * -property installationPath | Select-Object -First 1)
+          }
+        }
+        if (-not $vsInstall) {
+          throw "Visual Studio installation with $vcComponent not found"
+        }
+        $vcvarsall = Join-Path $vsInstall "VC\Auxiliary\Build\vcvarsall.bat"
+        if (-not (Test-Path $vcvarsall)) {
+          throw "vcvarsall.bat not found at $vcvarsall"
+        }
+        Write-Host "Using vcvarsall.bat: $vcvarsall"
+        "VCVARSALL=$vcvarsall" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
     - name: Configure OpenSSL build (${{ matrix.openssl_target }})
       shell: cmd
       working-directory: ${{ env.SOURCE_DIR }}
       run: |
-        call "C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvarsall.bat" ${{ matrix.vcvars }}
+        call "%VCVARSALL%" ${{ matrix.vcvars }}
         perl Configure ${{ matrix.openssl_target }} no-shared no-tests --prefix="%INSTALL_DIR%" --openssldir="C:/ServBay/ssl"
 
     - name: Compile OpenSSL (parallel jom + /FS)
       shell: cmd
       working-directory: ${{ env.SOURCE_DIR }}
       run: |
-        call "C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvarsall.bat" ${{ matrix.vcvars }}
+        call "%VCVARSALL%" ${{ matrix.vcvars }}
         set CL=/FS
         jom /J %NUMBER_OF_PROCESSORS%
 
@@ -145,7 +172,7 @@ jobs:
       shell: cmd
       working-directory: ${{ env.SOURCE_DIR }}
       run: |
-        call "C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvarsall.bat" ${{ matrix.vcvars }}
+        call "%VCVARSALL%" ${{ matrix.vcvars }}
         nmake install_sw
 
     - name: Verify PE machine architecture (${{ matrix.pe_machine }})
