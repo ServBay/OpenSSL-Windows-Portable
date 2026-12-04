@@ -1,12 +1,18 @@
-name: Build OpenSSL for Windows x64
+name: Build OpenSSL for Windows (x64 & arm64)
 
 on:
   workflow_dispatch:
     inputs:
       openssl_version:
-        description: 'OpenSSL version tag to build (e.g., 3.2.1, 3.0.13). The workflow will checkout tag openssl-<version>.'
+        description: 'OpenSSL version tag to build (e.g., 3.5.0, 3.5.9). The workflow will checkout tag openssl-<version>.'
         required: true
         type: string
+      arch:
+        description: 'Target architecture (both, x64, or arm64)'
+        required: false
+        type: choice
+        options: [both, x64, arm64]
+        default: both
 
 env:
   INSTALL_DIR: C:/ServBay/packages/openssl
@@ -70,17 +76,37 @@ env:
 
 jobs:
   build:
-    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            runner: windows-latest
+            vcvars: amd64
+            openssl_target: VC-WIN64A
+            pe_machine: "0x8664"
+          - arch: arm64
+            runner: windows-11-arm
+            vcvars: arm64
+            openssl_target: VC-WIN64-ARM
+            pe_machine: "0xAA64"
+    if: ${{ inputs.arch == 'both' || inputs.arch == matrix.arch }}
+    runs-on: ${{ matrix.runner }}
 
     steps:
     - name: Checkout workflow repository
       uses: actions/checkout@v4
 
-    - name: Install dependencies (Strawberry Perl, NASM)
+    - name: Install dependencies (Strawberry Perl, jom, NASM on x64)
       run: |
-        choco install strawberryperl nasm --yes --no-progress --limit-output
         choco feature enable -n=allowGlobalConfirmation
-        echo "C:\Strawberry\c\bin;C:\Strawberry\perl\site\bin;C:\Strawberry\perl\bin;C:\Program Files\NASM" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+        if ("${{ matrix.arch }}" -eq "x64") {
+          choco install strawberryperl nasm jom --yes --no-progress --limit-output
+          echo "C:\Strawberry\c\bin;C:\Strawberry\perl\site\bin;C:\Strawberry\perl\bin;C:\Program Files\NASM" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+        } else {
+          choco install strawberryperl jom --yes --no-progress --limit-output
+          echo "C:\Strawberry\c\bin;C:\Strawberry\perl\site\bin;C:\Strawberry\perl\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+        }
       shell: pwsh
 
     - name: Checkout OpenSSL source code
@@ -91,26 +117,33 @@ jobs:
         path: ${{ env.SOURCE_DIR }}
         submodules: 'recursive'
 
-    - name: Configure OpenSSL build
+    - name: Configure OpenSSL build (${{ matrix.openssl_target }})
       shell: cmd
       working-directory: ${{ env.SOURCE_DIR }}
       run: |
-        call "C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvars64.bat"
-        perl Configure VC-WIN64A no-shared no-tests --prefix="%INSTALL_DIR%" --openssldir="C:/ServBay/ssl"
+        call "C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvarsall.bat" ${{ matrix.vcvars }}
+        perl Configure ${{ matrix.openssl_target }} no-shared no-tests --prefix="%INSTALL_DIR%" --openssldir="C:/ServBay/ssl"
 
-    - name: Compile OpenSSL
+    - name: Compile OpenSSL (parallel jom + /FS)
       shell: cmd
       working-directory: ${{ env.SOURCE_DIR }}
       run: |
-        call "C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvars64.bat"
-        nmake
+        call "C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvarsall.bat" ${{ matrix.vcvars }}
+        set CL=/FS
+        jom /J %NUMBER_OF_PROCESSORS%
 
     - name: Install OpenSSL
       shell: cmd
       working-directory: ${{ env.SOURCE_DIR }}
       run: |
-        call "C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvars64.bat"
+        call "C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvarsall.bat" ${{ matrix.vcvars }}
         nmake install_sw
+
+    - name: Verify PE machine architecture (${{ matrix.pe_machine }})
+      shell: pwsh
+      run: |
+        python -c "import struct; d=open(r'${{ env.INSTALL_DIR }}\bin\openssl.exe','rb').read(4096); off=struct.unpack_from('<I',d,60)[0]; m=struct.unpack_from('<H',d,off+4)[0]; assert m==int('${{ matrix.pe_machine }}',16), f'Wrong PE machine: {hex(m)}'; print('Verified PE machine:', hex(m))"
+        & "${{ env.INSTALL_DIR }}\bin\openssl.exe" version
 
     - name: Update CA certificates
       shell: pwsh
@@ -152,7 +185,7 @@ jobs:
     - name: Create ZIP package
       shell: pwsh
       run: |
-        $zipFileName = "openssl-${{ github.event.inputs.openssl_version }}-win-x64.zip"
+        $zipFileName = "openssl-${{ github.event.inputs.openssl_version }}-win-${{ matrix.arch }}.zip"
         Compress-Archive -Path ${{ env.INSTALL_DIR }}\* -DestinationPath ${{ env.GITHUB_WORKSPACE }}/$zipFileName
         echo "ZIP_FILE_NAME=$zipFileName" >> $env:GITHUB_ENV
         echo "ZIP_FILE_PATH=${{ env.GITHUB_WORKSPACE }}/$zipFileName" >> $env:GITHUB_ENV
@@ -160,10 +193,10 @@ jobs:
     - name: Create GitHub Release
       uses: softprops/action-gh-release@v2
       with:
-        tag_name: openssl-${{ github.event.inputs.openssl_version }}-win-x64
-        name: OpenSSL ${{ github.event.inputs.openssl_version }} for Windows x64
+        tag_name: openssl-${{ github.event.inputs.openssl_version }}-win-${{ matrix.arch }}
+        name: OpenSSL ${{ github.event.inputs.openssl_version }} for Windows ${{ matrix.arch }}
         body: |
-          Compiled OpenSSL ${{ github.event.inputs.openssl_version }} for Windows x64 (VC-WIN64A).
+          Compiled OpenSSL ${{ github.event.inputs.openssl_version }} for Windows ${{ matrix.arch }} (${{ matrix.openssl_target }}).
           Includes updated CA certificates with custom ServBay CAs appended.
           Build configuration: no-shared, no-tests
         files: ${{ env.ZIP_FILE_PATH }}
