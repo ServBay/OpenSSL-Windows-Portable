@@ -75,22 +75,31 @@ env:
     -----END CERTIFICATE-----
 
 jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.set.outputs.matrix }}
+    steps:
+      - id: set
+        env:
+          REQ_ARCH: ${{ inputs.arch || 'both' }}
+        run: |
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import json, os
+          all_rows = [
+              {"arch": "x64", "runner": "windows-latest", "vcvars": "amd64", "openssl_target": "VC-WIN64A", "pe_machine": "0x8664"},
+              {"arch": "arm64", "runner": "windows-11-arm", "vcvars": "arm64", "openssl_target": "VC-WIN64-ARM", "pe_machine": "0xAA64"},
+          ]
+          req = os.environ["REQ_ARCH"]
+          rows = all_rows if req == "both" else [r for r in all_rows if r["arch"] == req]
+          print("matrix=" + json.dumps({"include": rows}))
+          PY
+
   build:
+    needs: prepare
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - arch: x64
-            runner: windows-latest
-            vcvars: amd64
-            openssl_target: VC-WIN64A
-            pe_machine: "0x8664"
-          - arch: arm64
-            runner: windows-11-arm
-            vcvars: arm64
-            openssl_target: VC-WIN64-ARM
-            pe_machine: "0xAA64"
-    if: ${{ inputs.arch == 'both' || inputs.arch == matrix.arch }}
+      matrix: ${{ fromJson(needs.prepare.outputs.matrix) }}
     runs-on: ${{ matrix.runner }}
 
     steps:
